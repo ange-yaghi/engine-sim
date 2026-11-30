@@ -8,9 +8,12 @@
 > The `nfs-mac` branch keeps upstream `85f7c3b` and adds, as separate commits: macOS arm64/clang build fixes;
 > an out-of-bounds write fix (`lastValveLift`); four fixes ported from
 > [danieljsinclair/engine-sim](https://github.com/danieljsinclair/engine-sim) (MIT); the synthesizer's input
-> low-pass as an audio parameter; partitioned FFT convolution on Apple platforms (Accelerate); exhaust delay
-> filters sized at the simulation frequency. It is used headless (simulator, synthesizer and script compiler, no
-> GUI) to synthesise engine sound in a game port. The licence stays MIT.
+> low-pass as an audio parameter; partitioned FFT convolution (Accelerate on Apple platforms, vendored pocketfft
+> elsewhere); exhaust delay filters sized at the simulation frequency. It is used headless (simulator, synthesizer
+> and script compiler, no GUI) to synthesise engine sound in a game port. The licence stays MIT.
+>
+> Third-party code: [pocketfft](https://github.com/mreineck/pocketfft) (BSD-3-Clause, Max-Planck-Society), vendored
+> unmodified in `dependencies/pocketfft/` with its licence.
 ![Alt text](docs/public/screenshots/screenshot_v01.png?raw=true)
 ---
 # Engine Simulator has moved!
