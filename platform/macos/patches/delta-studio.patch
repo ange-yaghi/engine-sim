@@ -256,6 +256,66 @@ diff --color -ruN a/include/yds_opengl_context.h b/include/yds_opengl_context.h
  
      bool IsRealContext() { return m_isRealContext; }
  
+diff --color -ruN a/include/yds_opengl_device.h b/include/yds_opengl_device.h
+--- a/include/yds_opengl_device.h	2026-12-29 13:31:04
++++ b/include/yds_opengl_device.h	2026-12-29 13:39:55
+@@ -4,6 +4,7 @@
+ #include "yds_window.h"
+ #include "yds_opengl_context.h"
+ #include "yds_device.h"
++#include "yds_opengl_gpu_buffer.h"
+ 
+ // External libraries forward declarations
+ struct SDL_Surface;
+@@ -104,6 +105,23 @@
+     ysOpenGLVirtualContext *m_realContext;
+ 
+     bool m_deviceCreated;
++
++protected:
++    // Apple's OpenGL implementation splits the render pass whenever a buffer
++    // is updated between draw calls. Constant buffers change for each draw call
++    // so their contents are written to new regions of a large buffer instead.
++    static constexpr int UniformStreamSize = 4 * 1024 * 1024;
++    static constexpr int MaxUniformSlots = 16;
++
++    void StreamUniforms(ysOpenGLGPUBuffer *buffer);
++    void BindUniforms(ysOpenGLGPUBuffer *buffer, int slot);
++    void EditUniforms(ysOpenGLGPUBuffer *buffer, const char *data, int size, int offset);
++
++    unsigned int m_uniformStream = 0;
++    int m_uniformStreamOffset = 0;
++    int m_uniformAlignment = 256;
++    unsigned int m_uniformStreamGeneration = 0;
++    ysOpenGLGPUBuffer *m_uniformSlots[MaxUniformSlots] = {};
+ 
+ protected:
+     // Hidden functionality
+diff --color -ruN a/include/yds_opengl_gpu_buffer.h b/include/yds_opengl_gpu_buffer.h
+--- a/include/yds_opengl_gpu_buffer.h	2026-12-29 13:31:04
++++ b/include/yds_opengl_gpu_buffer.h	2026-12-29 13:39:55
+@@ -3,6 +3,8 @@
+ 
+ #include "yds_gpu_buffer.h"
+ 
++#include <vector>
++
+ class ysOpenGLGPUBuffer : public ysGPUBuffer {
+     friend class ysOpenGLDevice;
+ 
+@@ -15,6 +17,12 @@
+ 
+     unsigned int m_bufferHandle;
+     unsigned int m_vertexArrayHandle;
++
++    // Location of the current contents of a constant buffer in the device's
++    // uniform stream
++    std::vector<char> m_uniformData;
++    int m_streamOffset = 0;
++    unsigned int m_streamGeneration = 0;
+ };
+ 
+ #endif /* YDS_OPENGL_GPU_BUFFER_H */
 diff --color -ruN a/include/yds_window_event_handler.h b/include/yds_window_event_handler.h
 --- a/include/yds_window_event_handler.h	2026-12-29 13:31:04
 +++ b/include/yds_window_event_handler.h	2026-12-29 13:34:44
@@ -462,7 +522,7 @@ diff --color -ruN a/src/yds_logger.cpp b/src/yds_logger.cpp
  
 diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
 --- a/src/yds_opengl_device.cpp	2026-12-29 13:31:04
-+++ b/src/yds_opengl_device.cpp	2026-12-29 13:31:04
++++ b/src/yds_opengl_device.cpp	2026-12-29 13:39:55
 @@ -7,7 +7,7 @@
  #include "../include/yds_opengl_shader_program.h"
  #include "../include/yds_opengl_texture.h"
@@ -507,7 +567,122 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
      GLenum buffers[MaxRenderTargets];
      int bufferCount = 0;
      for (int i = 0; i < MaxRenderTargets; ++i) {
-@@ -818,6 +824,27 @@
+@@ -508,6 +514,9 @@
+     m_realContext->glBindBuffer(GL_UNIFORM_BUFFER, newOpenGLBuffer->m_bufferHandle);
+     m_realContext->glBufferData(GL_UNIFORM_BUFFER, size, (void *)data, GL_DYNAMIC_DRAW);
+ 
++    newOpenGLBuffer->m_uniformData.assign(size, 0);
++    if (data != nullptr) memcpy(newOpenGLBuffer->m_uniformData.data(), data, size);
++
+     if (mirrorToRam) {
+         newOpenGLBuffer->m_RAMMirror = new char[size];
+         if (data != nullptr) memcpy(newOpenGLBuffer->m_RAMMirror, data, size);
+@@ -527,6 +536,10 @@
+     ysOpenGLGPUBuffer *openglBuffer = static_cast<ysOpenGLGPUBuffer *>(buffer);
+     m_realContext->glDeleteBuffers(1, &openglBuffer->m_bufferHandle);
+ 
++    for (ysOpenGLGPUBuffer *&slot : m_uniformSlots) {
++        if (slot == openglBuffer) slot = nullptr;
++    }
++
+     if (openglBuffer->m_bufferType == ysGPUBuffer::GPU_DATA_BUFFER) {
+         m_realContext->glDeleteVertexArrays(1, &openglBuffer->m_vertexArrayHandle);
+     }
+@@ -596,7 +609,7 @@
+     }
+     else {
+         ysOpenGLGPUBuffer *openglBuffer = static_cast<ysOpenGLGPUBuffer *>(buffer);
+-        m_realContext->glBindBufferRange(GL_UNIFORM_BUFFER, slot, openglBuffer->m_bufferHandle, 0, buffer->GetSize());
++        BindUniforms(openglBuffer, slot);
+     }
+ 
+     YDS_NESTED_ERROR_CALL(ysDevice::UseConstantBuffer(buffer, slot));
+@@ -604,6 +617,64 @@
+     return YDS_ERROR_RETURN(ysError::None);
+ }
+ 
++void ysOpenGLDevice::StreamUniforms(ysOpenGLGPUBuffer *buffer) {
++    const int size = buffer->GetSize();
++
++    if (m_uniformStream == 0) {
++        ::glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &m_uniformAlignment);
++        ::glGenBuffers(1, &m_uniformStream);
++        m_uniformStreamOffset = UniformStreamSize;
++    }
++
++    ::glBindBuffer(GL_UNIFORM_BUFFER, m_uniformStream);
++    if (m_uniformStreamOffset + size > UniformStreamSize) {
++        // Detach the storage that is still in use by the GPU
++        ::glBufferData(GL_UNIFORM_BUFFER, UniformStreamSize, nullptr, GL_STREAM_DRAW);
++        m_uniformStreamOffset = 0;
++        ++m_uniformStreamGeneration;
++    }
++
++    void *target = ::glMapBufferRange(
++        GL_UNIFORM_BUFFER, m_uniformStreamOffset, size,
++        GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
++    if (target != nullptr) {
++        memcpy(target, buffer->m_uniformData.data(), size);
++        ::glUnmapBuffer(GL_UNIFORM_BUFFER);
++    }
++
++    buffer->m_streamOffset = m_uniformStreamOffset;
++    buffer->m_streamGeneration = m_uniformStreamGeneration;
++
++    m_uniformStreamOffset +=
++        ((size + m_uniformAlignment - 1) / m_uniformAlignment) * m_uniformAlignment;
++}
++
++void ysOpenGLDevice::BindUniforms(ysOpenGLGPUBuffer *buffer, int slot) {
++    if (m_uniformStream == 0 || buffer->m_streamGeneration != m_uniformStreamGeneration) {
++        StreamUniforms(buffer);
++    }
++
++    ::glBindBufferRange(
++        GL_UNIFORM_BUFFER, slot, m_uniformStream, buffer->m_streamOffset, buffer->GetSize());
++    if (slot < MaxUniformSlots) m_uniformSlots[slot] = buffer;
++}
++
++void ysOpenGLDevice::EditUniforms(
++    ysOpenGLGPUBuffer *buffer, const char *data, int size, int offset)
++{
++    memcpy(buffer->m_uniformData.data() + offset, data, size);
++
++    const unsigned int generation = m_uniformStreamGeneration;
++    StreamUniforms(buffer);
++
++    // Everything has moved if the stream was restarted
++    for (int i = 0; i < MaxUniformSlots; ++i) {
++        ysOpenGLGPUBuffer *bound = m_uniformSlots[i];
++        if (bound == nullptr) continue;
++        if (bound == buffer || generation != m_uniformStreamGeneration) BindUniforms(bound, i);
++    }
++}
++
+ ysError ysOpenGLDevice::EditBufferDataRange(ysGPUBuffer *buffer, char *data, int size, int offset) {
+     YDS_ERROR_DECLARE("EditBufferData");
+ 
+@@ -616,7 +687,8 @@
+     int target = openglBuffer->GetTarget();
+ 
+     m_realContext->glBindBuffer(target, openglBuffer->m_bufferHandle);
+-    m_realContext->glBufferSubData(target, offset, size, data);
++    if (target == GL_UNIFORM_BUFFER) EditUniforms(openglBuffer, data, size, offset);
++    else m_realContext->glBufferSubData(target, offset, size, data);
+ 
+     // Restore Previous State
+     if (previous != buffer) {
+@@ -641,7 +713,8 @@
+     int target = openglBuffer->GetTarget();
+     
+     m_realContext->glBindBuffer(target, openglBuffer->m_bufferHandle);
+-    m_realContext->glBufferSubData(target, 0, openglBuffer->GetSize(), data);
++    if (target == GL_UNIFORM_BUFFER) EditUniforms(openglBuffer, data, openglBuffer->GetSize(), 0);
++    else m_realContext->glBufferSubData(target, 0, openglBuffer->GetSize(), data);
+ 
+     // Restore Previous State
+     if (previous != buffer) {
+@@ -818,6 +891,27 @@
          return YDS_ERROR_RETURN(ysError::ProgramLinkError);
      }
  
@@ -535,7 +710,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
      return YDS_ERROR_RETURN(ysError::None);
  }
  
-@@ -834,7 +861,7 @@
+@@ -834,7 +928,7 @@
          m_realContext->glUseProgram(openglProgram->m_handle);
      }
      else {
@@ -544,7 +719,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
      }
  
      return YDS_ERROR_RETURN(ysError::None);
-@@ -893,7 +920,7 @@
+@@ -893,7 +987,7 @@
  
      for (int i = 0; i < nChannels; i++) {
          ysOpenGLLayoutChannel *channel = openglLayout->m_channels.Get(i);
@@ -553,7 +728,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
          m_realContext->glEnableVertexAttribArray(i);
      }
  
-@@ -1080,7 +1107,7 @@
+@@ -1080,7 +1174,7 @@
      }
      else {
          m_realContext->glActiveTexture(slot + GL_TEXTURE0);
@@ -562,7 +737,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
  
      }
  
-@@ -1135,10 +1162,10 @@
+@@ -1135,10 +1229,10 @@
          ysOpenGLLayoutChannel *channel = openglLayout->m_channels.Get(i);
  
          if (channel->m_type == GL_FLOAT) {
@@ -575,7 +750,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
          }
  
          m_realContext->glEnableVertexAttribArray(i);
-@@ -1178,7 +1205,7 @@
+@@ -1178,7 +1272,7 @@
          return GL_UNSIGNED_INT;
      default:
          // No real option here
@@ -584,7 +759,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
      }
  }
  
-@@ -1189,7 +1216,7 @@
+@@ -1189,7 +1283,7 @@
  // TEMP
  void ysOpenGLDevice::Draw(int numFaces, int indexOffset, int vertexOffset) {
      if (m_activeVertexBuffer != nullptr) {
@@ -593,7 +768,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
      }
  }
  
-@@ -1203,8 +1230,8 @@
+@@ -1203,8 +1297,8 @@
      glGenTextures(1, &newTexture);
      glBindTexture(GL_TEXTURE_2D, newTexture);
  
@@ -604,7 +779,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
      glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
  
-@@ -1224,7 +1251,7 @@
+@@ -1224,7 +1318,7 @@
          glType = GL_UNSIGNED_BYTE;
          break;
      case ysRenderTarget::Format::R32G32B32_FLOAT:
@@ -613,7 +788,7 @@ diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
          glType = GL_FLOAT;
          break;
      case ysRenderTarget::Format::R32_DEPTH_COMPONENT:
-@@ -1233,7 +1260,7 @@
+@@ -1233,7 +1327,7 @@
          break;
      case ysRenderTarget::Format::R32_FLOAT:
          glFormat = GL_R32F;
