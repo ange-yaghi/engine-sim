@@ -97,6 +97,7 @@ class Synthesizer {
 
         ButterworthLowPassFilter<float> m_antialiasing;
         LevelingFilter m_levelingFilter;
+        double m_levelerGain;
         InputChannel *m_inputChannels;
         AudioParameters m_audioParameters;
         int m_inputChannelCount;

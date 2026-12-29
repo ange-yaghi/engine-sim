@@ -32,6 +32,9 @@ EngineSimApplication::EngineSimApplication() {
     m_geometryVertexBuffer = nullptr;
     m_geometryIndexBuffer = nullptr;
 
+    m_processing = false;
+    m_iterationCount = 0;
+    m_simulationDuration = 0.0;
     m_paused = false;
     m_recording = false;
     m_screenResolutionIndex = 0;
@@ -203,7 +206,7 @@ void EngineSimApplication::initialize() {
 #endif /* ATG_ENGINE_SIM_DISCORD_ENABLED */
 }
 
-void EngineSimApplication::process(float frame_dt) {
+void EngineSimApplication::startProcess(float frame_dt) {
     frame_dt = static_cast<float>(clamp(frame_dt, 1 / 200.0f, 1 / 30.0f));
 
     double speed = 1.0 / 1.0;
@@ -238,20 +241,31 @@ void EngineSimApplication::process(float frame_dt) {
     const double avgFramerate = clamp(m_engine.GetAverageFramerate(), 30.0f, 1000.0f);
     m_simulator->startFrame(1 / avgFramerate);
 
-    auto proc_t0 = std::chrono::steady_clock::now();
-    const int iterationCount = m_simulator->getFrameIterationCount();
-    while (m_simulator->simulateStep()) {
-        m_oscCluster->sample();
-    }
+    m_iterationCount = m_simulator->getFrameIterationCount();
+    m_processing = true;
 
-    auto proc_t1 = std::chrono::steady_clock::now();
+    m_simulationThread.start([this] {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (m_simulator->simulateStep()) {
+            m_oscCluster->sample();
+        }
 
-    m_simulator->endFrame();
+        const auto t1 = std::chrono::steady_clock::now();
+        m_simulationDuration = std::chrono::duration<double>(t1 - t0).count();
 
-    auto duration = proc_t1 - proc_t0;
-    if (iterationCount > 0) {
+        m_simulator->endFrame();
+    });
+}
+
+void EngineSimApplication::finishProcess() {
+    m_simulationThread.wait();
+
+    if (!m_processing) return;
+    m_processing = false;
+
+    if (m_iterationCount > 0) {
         m_performanceCluster->addTimePerTimestepSample(
-            (duration.count() / 1E9) / iterationCount);
+            m_simulationDuration / m_iterationCount);
     }
 
     const SampleOffset safeWritePosition = m_audioSource->GetCurrentWritePosition();
@@ -351,6 +365,7 @@ float EngineSimApplication::unitsToPixels(float units) const {
 void EngineSimApplication::run() {
     while (true) {
         m_engine.StartFrame();
+        finishProcess();
 
         if (!m_engine.IsOpen()) break;
         if (m_engine.ProcessKeyDown(ysKey::Code::Escape)) {
@@ -403,13 +418,13 @@ void EngineSimApplication::run() {
             stopRecording();
         }
 
-        if (!m_paused || m_engine.ProcessKeyDown(ysKey::Code::Right)) {
-            process(m_engine.GetFrameLength());
-        }
-
         m_uiManager.update(m_engine.GetFrameLength());
 
         renderScene();
+
+        if (!m_paused || m_engine.ProcessKeyDown(ysKey::Code::Right)) {
+            startProcess(m_engine.GetFrameLength());
+        }
 
         m_engine.EndFrame();
 

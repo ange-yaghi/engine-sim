@@ -2,6 +2,7 @@
 
 #include "../include/utilities.h"
 #include "../include/delta.h"
+#include "../include/worker_thread.h"
 
 #include <cassert>
 #include <cmath>
@@ -18,6 +19,7 @@ Synthesizer::Synthesizer() {
     m_inputSamplesAvailable = 0;
     m_latency = 0;
     m_processed = true;
+    m_levelerGain = 1.0;
 
     m_audioBufferSize = 0;
 
@@ -220,6 +222,8 @@ void Synthesizer::endInputBlock() {
 }
 
 void Synthesizer::audioRenderingThread() {
+    WorkerThread::raiseCurrentThreadPriority();
+
     while (m_run) {
         renderAudio();
     }
@@ -265,6 +269,8 @@ void Synthesizer::renderAudio() {
     for (int i = 0; i < n; ++i) {
         m_audioBuffer.write(m_renderBuffer[i]);
     }
+
+    m_levelerGain = m_levelingFilter.getAttenuation();
     lk0.unlock();
 
     m_cv0.notify_one();
@@ -347,7 +353,7 @@ int16_t Synthesizer::renderAudio(int inputSample, const AudioParameters &paramet
 
 double Synthesizer::getLevelerGain() {
     std::lock_guard<std::mutex> lock(m_lock0);
-    return m_levelingFilter.getAttenuation();
+    return m_levelerGain;
 }
 
 Synthesizer::AudioParameters Synthesizer::getAudioParameters() {

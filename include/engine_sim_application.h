@@ -1,6 +1,7 @@
 #ifndef ATG_ENGINE_SIM_ENGINE_SIM_APPLICATION_H
 #define ATG_ENGINE_SIM_ENGINE_SIM_APPLICATION_H
 
+#include "worker_thread.h"
 #include "geometry_generator.h"
 #include "simulator.h"
 #include "engine.h"
@@ -105,7 +106,12 @@ class EngineSimApplication {
 
     protected:
         virtual void initialize();
-        virtual void process(float dt);
+
+        // The simulation advances on its own thread between these two calls,
+        // while this thread submits the current frame and waits for vsync.
+        // Nothing that belongs to the simulation may be used in the meantime.
+        virtual void startProcess(float dt);
+        virtual void finishProcess();
         virtual void render();
 
         float m_displayAngle;
@@ -150,6 +156,11 @@ class EngineSimApplication {
         SimulationObject::ViewParameters m_viewParameters;
 
         bool m_paused;
+
+        WorkerThread m_simulationThread;
+        bool m_processing;
+        int m_iterationCount;
+        double m_simulationDuration;
 
     protected:
         void startRecording();

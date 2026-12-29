@@ -96,6 +96,7 @@ add_library(engine-sim STATIC
     src/valvetrain.cpp
     src/vehicle.cpp
     src/vehicle_drag_constraint.cpp
+    src/worker_thread.cpp
     src/vtec_valvetrain.cpp
 
     # Include files
@@ -141,6 +142,7 @@ add_library(engine-sim STATIC
     include/valvetrain.h
     include/vehicle.h
     include/vehicle_drag_constraint.h
+    include/worker_thread.h
     include/vtec_valvetrain.h
 )
 
