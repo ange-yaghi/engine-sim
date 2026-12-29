@@ -8,7 +8,7 @@
 #include <chrono>
 #include <thread>
 
-ysSdlOpenGLContext::ysSdlOpenGLContext() : ysOpenGLVirtualContext(Platform::Sdl) {
+ysSdlOpenGLContext::ysSdlOpenGLContext() : ysOpenGLVirtualContext(ysWindowSystemObject::Platform::Sdl) {
     m_context = nullptr;
 }
 

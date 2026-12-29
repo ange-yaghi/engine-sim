@@ -4,6 +4,12 @@ option(DTV "Enable video output" OFF)
 option(PIRANHA_ENABLED "Enable scripting input" ON)
 option(DISCORD_ENABLED "Enable Discord Rich Presence" ON)
 
+if (APPLE)
+    # These depend on Windows-only binaries and APIs
+    set(DISCORD_ENABLED OFF)
+    set(DTV OFF)
+endif (APPLE)
+
 if (DTV)
     add_compile_definitions(ATG_ENGINE_SIM_VIDEO_CAPTURE)
 endif (DTV)
@@ -23,6 +29,10 @@ set_property(GLOBAL PROPERTY PREDEFINED_TARGETS_FOLDER "cmake")
 project(engine-sim)
 
 set(CMAKE_CXX_STANDARD 17)
+
+if (APPLE)
+    include(platform/macos/setup.cmake)
+endif (APPLE)
 
 # ========================================================
 # GTEST
@@ -277,6 +287,11 @@ add_executable(engine-sim-app WIN32
 target_link_libraries(engine-sim-app
     engine-sim
 )
+
+if (APPLE)
+    target_compile_definitions(engine-sim-app
+        PRIVATE ATG_ENGINE_SIM_PROJECT_DIR="${PROJECT_SOURCE_DIR}")
+endif (APPLE)
 
 if (DTV)
     target_link_libraries(engine-sim-app

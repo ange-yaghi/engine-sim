@@ -49,4 +49,14 @@ ATG_SSE_INLINE __m128 _mm_or_ps(const __m128 &a, const __m128 &b) {
         (imm) & 3, ((imm) >> 2) & 3, \
         (((imm) >> 4) & 3) + 4, (((imm) >> 6) & 3) + 4))
 
+#define _MM_TRANSPOSE4_PS(r0, r1, r2, r3) \
+    do { \
+        const float32x4x2_t atg_t0 = vtrnq_f32((r0).v, (r1).v); \
+        const float32x4x2_t atg_t1 = vtrnq_f32((r2).v, (r3).v); \
+        (r0).v = vcombine_f32(vget_low_f32(atg_t0.val[0]), vget_low_f32(atg_t1.val[0])); \
+        (r1).v = vcombine_f32(vget_low_f32(atg_t0.val[1]), vget_low_f32(atg_t1.val[1])); \
+        (r2).v = vcombine_f32(vget_high_f32(atg_t0.val[0]), vget_high_f32(atg_t1.val[0])); \
+        (r3).v = vcombine_f32(vget_high_f32(atg_t0.val[1]), vget_high_f32(atg_t1.val[1])); \
+    } while (false)
+
 #endif /* ATG_ENGINE_SIM_NEON_XMMINTRIN_H */

@@ -107,7 +107,11 @@ void EngineSimApplication::initialize(void *instance, ysContextObject::DeviceAPI
 
     m_engine.GetConsole()->SetDefaultFontDirectory(enginePath + "/fonts/");
 
+#if defined(__APPLE__)
+    const std::string shaderPath = "../platform/macos/shaders/";
+#else
     const std::string shaderPath = enginePath + "/shaders/";
+#endif
     const std::string winTitle = "Engine Sim | AngeTheGreat | v" + s_buildVersion;
     dbasic::DeltaEngine::GameEngineSettings settings;
     settings.API = api;

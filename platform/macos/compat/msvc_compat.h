@@ -7,6 +7,8 @@
 #ifdef __cplusplus
 
 #include <cassert>
+#include <cerrno>
+#include <cfloat>
 #include <cmath>
 #include <cstdarg>
 #include <cstdint>
