@@ -40,6 +40,7 @@ The UI is extremely minimalistic and there are only a few controls used to inter
 | N + Scroll | Simulation frequency |
 | M | Increase view layer |
 | , | Decrease view layer |
+| O | Open an engine script (`.mr`); same as the `OPEN` button |
 | Enter | Reload engine script |
 | Escape | Exit the program |
 | Q, W, E, R | Change throttle position |

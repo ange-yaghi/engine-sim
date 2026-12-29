@@ -13,10 +13,13 @@
 #include "../include/exhaust_system.h"
 #include "../include/feedback_comb_filter.h"
 #include "../include/utilities.h"
+#include "../include/file_dialog.h"
+#include "../include/piston_engine_simulator.h"
 
 #include "../scripting/include/compiler.h"
 
 #include <chrono>
+#include <filesystem>
 #include <stdlib.h>
 #include <sstream>
 
@@ -28,6 +31,8 @@ std::string EngineSimApplication::s_buildVersion = "0.1.12a";
 
 EngineSimApplication::EngineSimApplication() {
     m_assetPath = "";
+    m_scriptPath = "../assets/main.mr";
+    m_openScriptRequested = false;
 
     m_geometryVertexBuffer = nullptr;
     m_geometryIndexBuffer = nullptr;
@@ -171,7 +176,7 @@ void EngineSimApplication::initialize() {
     m_textRenderer.SetRenderer(m_engine.GetUiRenderer());
     m_textRenderer.SetFont(m_engine.GetConsole()->GetFont());
 
-    loadScript();
+    loadScript(m_scriptPath);
 
     m_audioBuffer.initialize(44100, 44100);
     m_audioBuffer.m_writePointer = (int)(44100 * 0.1);
@@ -374,10 +379,15 @@ void EngineSimApplication::run() {
 
         if (m_engine.ProcessKeyDown(ysKey::Code::Return)) {
             m_audioSource->SetMode(ysAudioSource::Mode::Stop);
-            loadScript();
+            loadScript(m_scriptPath);
             if (m_simulator->getEngine() != nullptr) {
                 m_audioSource->SetMode(ysAudioSource::Mode::Loop);
             }
+        }
+
+        if (m_engine.ProcessKeyDown(ysKey::Code::O) || m_openScriptRequested) {
+            m_openScriptRequested = false;
+            openScript();
         }
 
         if (m_engine.ProcessKeyDown(ysKey::Code::Tab)) {
@@ -484,7 +494,13 @@ void EngineSimApplication::loadEngine(
     m_vehicle = vehicle;
     m_transmission = transmission;
 
-    m_simulator = engine->createSimulator(vehicle, transmission);
+    if (engine != nullptr) {
+        m_simulator = engine->createSimulator(vehicle, transmission);
+    }
+    else {
+        m_simulator = new PistonEngineSimulator;
+        m_simulator->initialize(Simulator::Parameters());
+    }
 
     if (engine == nullptr || vehicle == nullptr || transmission == nullptr) {
         m_iceEngine = nullptr;
@@ -634,30 +650,52 @@ const SimulationObject::ViewParameters &
     return m_viewParameters;
 }
 
-void EngineSimApplication::loadScript() {
+void EngineSimApplication::openScript() {
+    // The audio buffer would repeat for as long as the dialog is open
+    m_audioSource->SetMode(ysAudioSource::Mode::Stop);
+
+    const std::string path = openFileDialog(
+        "Open Engine",
+        (m_scriptPath == "../assets/main.mr")
+            ? "../assets/engines"
+            : std::filesystem::path(m_scriptPath).parent_path().string(),
+        "Engine script",
+        "mr");
+    if (!path.empty()) {
+        loadScript(path);
+    }
+
+    if (m_simulator->getEngine() != nullptr) {
+        m_audioSource->SetMode(ysAudioSource::Mode::Loop);
+    }
+
+    // The time spent in the dialog must not count as a very long frame
+    ysTimingSystem::Get()->Initialize();
+}
+
+bool EngineSimApplication::loadScript(const std::string &path) {
+    const std::string filename = std::filesystem::path(path).filename().string();
+    std::string error;
+
     Engine *engine = nullptr;
     Vehicle *vehicle = nullptr;
     Transmission *transmission = nullptr;
 
 #ifdef ATG_ENGINE_SIM_PIRANHA_ENABLED
-    es_script::Compiler compiler;
-    compiler.initialize();
-    const bool compiled = compiler.compile("../assets/main.mr");
-    if (compiled) {
-        const es_script::Compiler::Output output = compiler.execute();
-        configure(output.applicationSettings);
+    es_script::Compiler::Output output;
+    if (es_script::Compiler::loadFile(path, &output, &error)) {
+        if (output.applicationSettingsSpecified) {
+            configure(output.applicationSettings);
+        }
 
         engine = output.engine;
         vehicle = output.vehicle;
         transmission = output.transmission;
     }
-    else {
-        engine = nullptr;
-        vehicle = nullptr;
-        transmission = nullptr;
+    else if (m_iceEngine != nullptr) {
+        m_infoCluster->setLogMessage("Can't load " + filename + ": " + error);
+        return false;
     }
-
-    compiler.destroy();
 #endif /* ATG_ENGINE_SIM_PIRANHA_ENABLED */
 
     if (vehicle == nullptr) {
@@ -682,8 +720,20 @@ void EngineSimApplication::loadScript() {
         transmission->initialize(tParams);
     }
 
+    m_viewParameters.Layer0 = 0;
+
     loadEngine(engine, vehicle, transmission);
     refreshUserInterface();
+
+    if (engine == nullptr) {
+        m_infoCluster->setLogMessage("Can't load " + filename + ": " + error);
+        return false;
+    }
+
+    m_scriptPath = path;
+    m_infoCluster->setLogMessage("Loaded " + filename);
+
+    return true;
 }
 
 void EngineSimApplication::processEngineInput() {

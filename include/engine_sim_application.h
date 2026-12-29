@@ -87,10 +87,17 @@ class EngineSimApplication {
 
         Simulator *getSimulator() { return m_simulator; }
         InfoCluster *getInfoCluster() { return m_infoCluster; }
+
+        // Shows the file dialog at the start of the next frame, when it's safe
+        // to replace the engine and the user interface.
+        void requestOpenScript() { m_openScriptRequested = true; }
+
         ApplicationSettings* getAppSettings() { return &m_applicationSettings; }
 
     protected:
-        void loadScript();
+        // Leaves the current engine untouched if the script can't be loaded
+        bool loadScript(const std::string &path);
+        void openScript();
         void processEngineInput();
         void renderScene();
 
@@ -128,6 +135,8 @@ class EngineSimApplication {
         dbasic::AssetManager m_assetManager;
 
         std::string m_assetPath;
+        std::string m_scriptPath;
+        bool m_openScriptRequested;
 
         ysRenderTarget *m_mainRenderTarget;
         ysGPUBuffer *m_geometryVertexBuffer;

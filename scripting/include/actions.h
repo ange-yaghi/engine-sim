@@ -575,6 +575,7 @@ namespace es_script {
             readAllInputs();
 
             Compiler::output()->applicationSettings = m_settings;
+            Compiler::output()->applicationSettingsSpecified = true;
         }
 
     protected:
