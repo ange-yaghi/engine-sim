@@ -32,9 +32,13 @@ void ConvolutionFilter::destroy() {
 
     m_shiftRegister = nullptr;
     m_impulseResponse = nullptr;
+    m_shiftOffset = 0;
+    m_sampleCount = 0;
 }
 
 float ConvolutionFilter::f(float sample) {
+    if (m_sampleCount == 0) return 0;
+
     m_shiftRegister[m_shiftOffset] = sample;
 
     float result = 0;
