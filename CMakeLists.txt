@@ -4,6 +4,12 @@ option(DTV "Enable video output" OFF)
 option(PIRANHA_ENABLED "Enable scripting input" ON)
 option(DISCORD_ENABLED "Enable Discord Rich Presence" ON)
 
+if (APPLE)
+    # These depend on Windows-only binaries and APIs
+    set(DISCORD_ENABLED OFF)
+    set(DTV OFF)
+endif (APPLE)
+
 if (DTV)
     add_compile_definitions(ATG_ENGINE_SIM_VIDEO_CAPTURE)
 endif (DTV)
@@ -23,6 +29,10 @@ set_property(GLOBAL PROPERTY PREDEFINED_TARGETS_FOLDER "cmake")
 project(engine-sim)
 
 set(CMAKE_CXX_STANDARD 17)
+
+if (APPLE)
+    include(platform/macos/setup.cmake)
+endif (APPLE)
 
 # ========================================================
 # GTEST
@@ -86,6 +96,7 @@ add_library(engine-sim STATIC
     src/valvetrain.cpp
     src/vehicle.cpp
     src/vehicle_drag_constraint.cpp
+    src/worker_thread.cpp
     src/vtec_valvetrain.cpp
 
     # Include files
@@ -131,6 +142,7 @@ add_library(engine-sim STATIC
     include/valvetrain.h
     include/vehicle.h
     include/vehicle_drag_constraint.h
+    include/worker_thread.h
     include/vtec_valvetrain.h
 )
 
@@ -272,11 +284,31 @@ add_executable(engine-sim-app WIN32
     include/load_simulation_cluster.h
     include/mixer_cluster.h
     include/info_cluster.h
+    include/file_dialog.h
 )
+
+if (APPLE)
+    enable_language(OBJCXX)
+    target_sources(engine-sim-app
+        PRIVATE platform/macos/backend/file_dialog.mm)
+    target_link_libraries(engine-sim-app
+        "-framework AppKit"
+        "-framework UniformTypeIdentifiers")
+else ()
+    target_sources(engine-sim-app
+        PRIVATE src/file_dialog.cpp)
+    target_link_libraries(engine-sim-app
+        comdlg32)
+endif (APPLE)
 
 target_link_libraries(engine-sim-app
     engine-sim
 )
+
+if (APPLE)
+    target_compile_definitions(engine-sim-app
+        PRIVATE ATG_ENGINE_SIM_PROJECT_DIR="${PROJECT_SOURCE_DIR}")
+endif (APPLE)
 
 if (DTV)
     target_link_libraries(engine-sim-app
@@ -316,6 +348,15 @@ target_link_libraries(engine-sim-test
     gtest_main
     engine-sim
 )
+
+if (PIRANHA_ENABLED)
+    target_sources(engine-sim-test
+        PRIVATE test/script_loading_tests.cpp)
+    target_link_libraries(engine-sim-test
+        engine-sim-script-interpreter)
+    target_compile_definitions(engine-sim-test
+        PRIVATE ATG_ENGINE_SIM_PROJECT_DIR="${PROJECT_SOURCE_DIR}")
+endif (PIRANHA_ENABLED)
 
 include(GoogleTest)
 gtest_discover_tests(engine-sim-test)

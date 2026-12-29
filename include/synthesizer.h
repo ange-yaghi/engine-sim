@@ -86,26 +86,31 @@ class Synthesizer {
         void setInputSampleRate(double sampleRate);
         double getInputSampleRate() const { return m_inputSampleRate; }
 
-        int16_t renderAudio(int inputOffset);
+        int16_t renderAudio(int inputOffset, const AudioParameters &parameters);
 
         double getLevelerGain();
         AudioParameters getAudioParameters();
         void setAudioParameters(const AudioParameters &params);
 
     //protected:
+        static constexpr int MaxRenderedSamples = 2000;
+
         ButterworthLowPassFilter<float> m_antialiasing;
         LevelingFilter m_levelingFilter;
+        double m_levelerGain;
         InputChannel *m_inputChannels;
         AudioParameters m_audioParameters;
         int m_inputChannelCount;
         int m_inputBufferSize;
         int m_inputSamplesRead;
-        int m_latency;
+        int m_inputSamplesAvailable;
+        std::atomic<int> m_latency;
         double m_inputWriteOffset;
         double m_lastInputSampleOffset;
 
         RingBuffer<int16_t> m_audioBuffer;
         int m_audioBufferSize;
+        int16_t m_renderBuffer[MaxRenderedSamples];
 
         float m_inputSampleRate;
         float m_audioSampleRate;
@@ -114,7 +119,7 @@ class Synthesizer {
         std::atomic<bool> m_run;
         bool m_processed;
 
-        std::mutex m_inputLock;
+        // Guards all state that is shared with the audio thread
         std::mutex m_lock0;
         std::condition_variable m_cv0;
 

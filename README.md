@@ -40,6 +40,7 @@ The UI is extremely minimalistic and there are only a few controls used to inter
 | N + Scroll | Simulation frequency |
 | M | Increase view layer |
 | , | Decrease view layer |
+| O | Open an engine script (`.mr`); same as the `OPEN` button |
 | Enter | Reload engine script |
 | Escape | Exit the program |
 | Q, W, E, R | Change throttle position |
@@ -55,7 +56,7 @@ The RPM hold feature will hold the engine at a specific RPM and also measure the
 I wrote this to demo in a [YouTube video](https://youtu.be/RKT-sKtR970), not as a real product. If you would like it to become a usable product please reach out to me or join my Discord (link can be found in the description of the aforementioned YouTube video). I use this codebase for my own purposes and so it might change frequently and without warning.
 
 ## How do I build it? (Ignore this section if you're not a developer!)
-**Note: this project currently only builds on Windows!**
+**Note: this project builds on Windows and macOS. The steps below are for Windows; see [Building on macOS](#building-on-macos) for macOS.**
 
 ### Step 1 - Clone the repository
 ```git clone --recurse-submodules https://github.com/ange-yaghi/engine-sim```
@@ -82,6 +83,21 @@ cmake --build .
 ```
 
 If these steps are successful, a Visual Studio solution will be generated in ```build```. You can open this project with Visual Studio and then run the ```engine-sim-app``` project. If you encounter an error telling you that you're missing DLLs, you will have to copy those DLLs to your EXE's directory.
+
+### Building on macOS
+Install the Xcode Command Line Tools (`xcode-select --install`) and [Homebrew](https://brew.sh), then run the following from the root of the repository:
+
+```
+brew install cmake ninja sdl2 sdl2_image boost bison
+git submodule update --init --recursive
+cmake -S . -B build -G Ninja
+ninja -C build
+./build/engine-sim-app
+```
+
+This produces an optimized build tuned for the CPU it was built on. Use `-DATG_NATIVE_ARCH=OFF` for a build that runs on other Macs. Discord Rich Presence and video capture are not available on macOS.
+
+The macOS platform layer is located in `platform/macos`. Delta Studio is copied to the build directory and patched there, so its submodule remains unmodified. Run `cmake --fresh -S . -B build -G Ninja` after deleting `build/staging` if you update that submodule.
 
 ## Patreon Supporters
 

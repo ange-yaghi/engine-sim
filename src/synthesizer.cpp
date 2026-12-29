@@ -2,6 +2,7 @@
 
 #include "../include/utilities.h"
 #include "../include/delta.h"
+#include "../include/worker_thread.h"
 
 #include <cassert>
 #include <cmath>
@@ -15,6 +16,10 @@ Synthesizer::Synthesizer() {
     m_inputBufferSize = 0;
     m_inputWriteOffset = 0.0;
     m_inputSamplesRead = 0;
+    m_inputSamplesAvailable = 0;
+    m_latency = 0;
+    m_processed = true;
+    m_levelerGain = 1.0;
 
     m_audioBufferSize = 0;
 
@@ -44,6 +49,7 @@ void Synthesizer::initialize(const Parameters &p) {
     m_audioParameters = p.initialAudioParameters;
 
     m_inputSamplesRead = 0;
+    m_inputSamplesAvailable = 0;
 
     m_inputWriteOffset = 0;
     m_processed = true;
@@ -195,14 +201,17 @@ void Synthesizer::writeInput(const double *data) {
 }
 
 void Synthesizer::endInputBlock() {
-    std::unique_lock<std::mutex> lk(m_inputLock); 
+    std::unique_lock<std::mutex> lk(m_lock0);
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.removeBeginning(m_inputSamplesRead);
     }
 
     if (m_inputChannelCount != 0) {
-        m_latency = m_inputChannels[0].data.size();
+        // Only complete blocks are made available to the audio thread since the
+        // next block may be written while this one is being rendered
+        m_inputSamplesAvailable = (int)m_inputChannels[0].data.size();
+        m_latency = m_inputSamplesAvailable;
     }
     
     m_inputSamplesRead = 0;
@@ -213,6 +222,8 @@ void Synthesizer::endInputBlock() {
 }
 
 void Synthesizer::audioRenderingThread() {
+    WorkerThread::raiseCurrentThreadPriority();
+
     while (m_run) {
         renderAudio();
     }
@@ -224,14 +235,14 @@ void Synthesizer::renderAudio() {
 
     m_cv0.wait(lk0, [this] {
         const bool inputAvailable =
-            m_inputChannels[0].data.size() > 0
-            && m_audioBuffer.size() < 2000;
+            m_inputSamplesAvailable > 0
+            && m_audioBuffer.size() < MaxRenderedSamples;
         return !m_run || (inputAvailable && !m_processed);
     });
 
     const int n = std::min(
-        std::max(0, 2000 - (int)m_audioBuffer.size()),
-        (int)m_inputChannels[0].data.size());
+        std::max(0, MaxRenderedSamples - (int)m_audioBuffer.size()),
+        m_inputSamplesAvailable);
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_inputChannels[i].data.read(n, m_inputChannels[i].transferBuffer);
@@ -240,17 +251,27 @@ void Synthesizer::renderAudio() {
     m_inputSamplesRead = n;
     m_processed = true;
 
+    const AudioParameters parameters = m_audioParameters;
+
     lk0.unlock();
 
     for (int i = 0; i < m_inputChannelCount; ++i) {
         m_filters[i].airNoiseLowPass.setCutoffFrequency(
-            static_cast<float>(m_audioParameters.airNoiseFrequencyCutoff), m_audioSampleRate);
-        m_filters[i].jitterFilter.setJitterScale(m_audioParameters.inputSampleNoise);
+            static_cast<float>(parameters.airNoiseFrequencyCutoff), m_audioSampleRate);
+        m_filters[i].jitterFilter.setJitterScale(parameters.inputSampleNoise);
     }
 
     for (int i = 0; i < n; ++i) {
-        m_audioBuffer.write(renderAudio(i));
+        m_renderBuffer[i] = renderAudio(i, parameters);
     }
+
+    lk0.lock();
+    for (int i = 0; i < n; ++i) {
+        m_audioBuffer.write(m_renderBuffer[i]);
+    }
+
+    m_levelerGain = m_levelingFilter.getAttenuation();
+    lk0.unlock();
 
     m_cv0.notify_one();
 }
@@ -278,10 +299,10 @@ void Synthesizer::setInputSampleRate(double sampleRate) {
     }
 }
 
-int16_t Synthesizer::renderAudio(int inputSample) {
-    const float airNoise = m_audioParameters.airNoise;
-    const float dF_F_mix = m_audioParameters.dF_F_mix;
-    const float convAmount = m_audioParameters.convolution;
+int16_t Synthesizer::renderAudio(int inputSample, const AudioParameters &parameters) {
+    const float airNoise = parameters.airNoise;
+    const float dF_F_mix = parameters.dF_F_mix;
+    const float convAmount = parameters.convolution;
 
     float signal = 0;
     for (int i = 0; i < m_inputChannelCount; ++i) {
@@ -317,8 +338,8 @@ int16_t Synthesizer::renderAudio(int inputSample) {
 
     signal = m_antialiasing.fast_f(signal);
 
-    m_levelingFilter.p_target = m_audioParameters.levelerTarget;
-    const float v_leveled = m_levelingFilter.f(signal) * m_audioParameters.volume;
+    m_levelingFilter.p_target = parameters.levelerTarget;
+    const float v_leveled = m_levelingFilter.f(signal) * parameters.volume;
     int r_int = std::lround(v_leveled);
     if (r_int > INT16_MAX) {
         r_int = INT16_MAX;
@@ -332,7 +353,7 @@ int16_t Synthesizer::renderAudio(int inputSample) {
 
 double Synthesizer::getLevelerGain() {
     std::lock_guard<std::mutex> lock(m_lock0);
-    return m_levelingFilter.getAttenuation();
+    return m_levelerGain;
 }
 
 Synthesizer::AudioParameters Synthesizer::getAudioParameters() {

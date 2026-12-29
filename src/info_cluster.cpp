@@ -7,6 +7,7 @@
 
 InfoCluster::InfoCluster() {
     m_engine = nullptr;
+    m_openButton = nullptr;
     m_logMessage = "Started";
 }
 
@@ -16,6 +17,10 @@ InfoCluster::~InfoCluster() {
 
 void InfoCluster::initialize(EngineSimApplication *app) {
     UiElement::initialize(app);
+
+    m_openButton = addElement<UiButton>(this);
+    m_openButton->m_text = "OPEN [O]";
+    m_openButton->m_fontSize = 16.0f;
 }
 
 void InfoCluster::destroy() {
@@ -24,6 +29,12 @@ void InfoCluster::destroy() {
 
 void InfoCluster::update(float dt) {
     UiElement::update(dt);
+}
+
+void InfoCluster::signal(UiElement *element, Event event) {
+    if (element == m_openButton && event == Event::Clicked) {
+        m_app->requestOpenScript();
+    }
 }
 
 void InfoCluster::render() {
@@ -64,6 +75,11 @@ void InfoCluster::render() {
         16.0f,
         Bounds::tl,
         Bounds::tl);
+
+    m_openButton->m_bounds = titleBounds
+        .horizontalSplit(0.75f, 1.0f)
+        .verticalSplit(0.0f, 0.45f)
+        .inset(10.0f);
 
     const Bounds engineInfoBounds = grid.get(m_bounds, 0, 2, 6, 1);
     drawFrame(engineInfoBounds, 1.0f, m_app->getForegroundColor(), m_app->getBackgroundColor());
@@ -108,4 +124,6 @@ void InfoCluster::render() {
         24.0f,
         Bounds::lm,
         Bounds::lm);
+
+    UiElement::render();
 }

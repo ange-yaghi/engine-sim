@@ -13,10 +13,13 @@
 #include "../include/exhaust_system.h"
 #include "../include/feedback_comb_filter.h"
 #include "../include/utilities.h"
+#include "../include/file_dialog.h"
+#include "../include/piston_engine_simulator.h"
 
 #include "../scripting/include/compiler.h"
 
 #include <chrono>
+#include <filesystem>
 #include <stdlib.h>
 #include <sstream>
 
@@ -28,10 +31,15 @@ std::string EngineSimApplication::s_buildVersion = "0.1.12a";
 
 EngineSimApplication::EngineSimApplication() {
     m_assetPath = "";
+    m_scriptPath = "../assets/main.mr";
+    m_openScriptRequested = false;
 
     m_geometryVertexBuffer = nullptr;
     m_geometryIndexBuffer = nullptr;
 
+    m_processing = false;
+    m_iterationCount = 0;
+    m_simulationDuration = 0.0;
     m_paused = false;
     m_recording = false;
     m_screenResolutionIndex = 0;
@@ -107,7 +115,11 @@ void EngineSimApplication::initialize(void *instance, ysContextObject::DeviceAPI
 
     m_engine.GetConsole()->SetDefaultFontDirectory(enginePath + "/fonts/");
 
+#if defined(__APPLE__)
+    const std::string shaderPath = "../platform/macos/shaders/";
+#else
     const std::string shaderPath = enginePath + "/shaders/";
+#endif
     const std::string winTitle = "Engine Sim | AngeTheGreat | v" + s_buildVersion;
     dbasic::DeltaEngine::GameEngineSettings settings;
     settings.API = api;
@@ -164,7 +176,7 @@ void EngineSimApplication::initialize() {
     m_textRenderer.SetRenderer(m_engine.GetUiRenderer());
     m_textRenderer.SetFont(m_engine.GetConsole()->GetFont());
 
-    loadScript();
+    loadScript(m_scriptPath);
 
     m_audioBuffer.initialize(44100, 44100);
     m_audioBuffer.m_writePointer = (int)(44100 * 0.1);
@@ -199,7 +211,7 @@ void EngineSimApplication::initialize() {
 #endif /* ATG_ENGINE_SIM_DISCORD_ENABLED */
 }
 
-void EngineSimApplication::process(float frame_dt) {
+void EngineSimApplication::startProcess(float frame_dt) {
     frame_dt = static_cast<float>(clamp(frame_dt, 1 / 200.0f, 1 / 30.0f));
 
     double speed = 1.0 / 1.0;
@@ -234,20 +246,31 @@ void EngineSimApplication::process(float frame_dt) {
     const double avgFramerate = clamp(m_engine.GetAverageFramerate(), 30.0f, 1000.0f);
     m_simulator->startFrame(1 / avgFramerate);
 
-    auto proc_t0 = std::chrono::steady_clock::now();
-    const int iterationCount = m_simulator->getFrameIterationCount();
-    while (m_simulator->simulateStep()) {
-        m_oscCluster->sample();
-    }
+    m_iterationCount = m_simulator->getFrameIterationCount();
+    m_processing = true;
 
-    auto proc_t1 = std::chrono::steady_clock::now();
+    m_simulationThread.start([this] {
+        const auto t0 = std::chrono::steady_clock::now();
+        while (m_simulator->simulateStep()) {
+            m_oscCluster->sample();
+        }
 
-    m_simulator->endFrame();
+        const auto t1 = std::chrono::steady_clock::now();
+        m_simulationDuration = std::chrono::duration<double>(t1 - t0).count();
 
-    auto duration = proc_t1 - proc_t0;
-    if (iterationCount > 0) {
+        m_simulator->endFrame();
+    });
+}
+
+void EngineSimApplication::finishProcess() {
+    m_simulationThread.wait();
+
+    if (!m_processing) return;
+    m_processing = false;
+
+    if (m_iterationCount > 0) {
         m_performanceCluster->addTimePerTimestepSample(
-            (duration.count() / 1E9) / iterationCount);
+            m_simulationDuration / m_iterationCount);
     }
 
     const SampleOffset safeWritePosition = m_audioSource->GetCurrentWritePosition();
@@ -347,6 +370,7 @@ float EngineSimApplication::unitsToPixels(float units) const {
 void EngineSimApplication::run() {
     while (true) {
         m_engine.StartFrame();
+        finishProcess();
 
         if (!m_engine.IsOpen()) break;
         if (m_engine.ProcessKeyDown(ysKey::Code::Escape)) {
@@ -355,10 +379,15 @@ void EngineSimApplication::run() {
 
         if (m_engine.ProcessKeyDown(ysKey::Code::Return)) {
             m_audioSource->SetMode(ysAudioSource::Mode::Stop);
-            loadScript();
+            loadScript(m_scriptPath);
             if (m_simulator->getEngine() != nullptr) {
                 m_audioSource->SetMode(ysAudioSource::Mode::Loop);
             }
+        }
+
+        if (m_engine.ProcessKeyDown(ysKey::Code::O) || m_openScriptRequested) {
+            m_openScriptRequested = false;
+            openScript();
         }
 
         if (m_engine.ProcessKeyDown(ysKey::Code::Tab)) {
@@ -399,13 +428,13 @@ void EngineSimApplication::run() {
             stopRecording();
         }
 
-        if (!m_paused || m_engine.ProcessKeyDown(ysKey::Code::Right)) {
-            process(m_engine.GetFrameLength());
-        }
-
         m_uiManager.update(m_engine.GetFrameLength());
 
         renderScene();
+
+        if (!m_paused || m_engine.ProcessKeyDown(ysKey::Code::Right)) {
+            startProcess(m_engine.GetFrameLength());
+        }
 
         m_engine.EndFrame();
 
@@ -465,7 +494,13 @@ void EngineSimApplication::loadEngine(
     m_vehicle = vehicle;
     m_transmission = transmission;
 
-    m_simulator = engine->createSimulator(vehicle, transmission);
+    if (engine != nullptr) {
+        m_simulator = engine->createSimulator(vehicle, transmission);
+    }
+    else {
+        m_simulator = new PistonEngineSimulator;
+        m_simulator->initialize(Simulator::Parameters());
+    }
 
     if (engine == nullptr || vehicle == nullptr || transmission == nullptr) {
         m_iceEngine = nullptr;
@@ -615,30 +650,52 @@ const SimulationObject::ViewParameters &
     return m_viewParameters;
 }
 
-void EngineSimApplication::loadScript() {
+void EngineSimApplication::openScript() {
+    // The audio buffer would repeat for as long as the dialog is open
+    m_audioSource->SetMode(ysAudioSource::Mode::Stop);
+
+    const std::string path = openFileDialog(
+        "Open Engine",
+        (m_scriptPath == "../assets/main.mr")
+            ? "../assets/engines"
+            : std::filesystem::path(m_scriptPath).parent_path().string(),
+        "Engine script",
+        "mr");
+    if (!path.empty()) {
+        loadScript(path);
+    }
+
+    if (m_simulator->getEngine() != nullptr) {
+        m_audioSource->SetMode(ysAudioSource::Mode::Loop);
+    }
+
+    // The time spent in the dialog must not count as a very long frame
+    ysTimingSystem::Get()->Initialize();
+}
+
+bool EngineSimApplication::loadScript(const std::string &path) {
+    const std::string filename = std::filesystem::path(path).filename().string();
+    std::string error;
+
     Engine *engine = nullptr;
     Vehicle *vehicle = nullptr;
     Transmission *transmission = nullptr;
 
 #ifdef ATG_ENGINE_SIM_PIRANHA_ENABLED
-    es_script::Compiler compiler;
-    compiler.initialize();
-    const bool compiled = compiler.compile("../assets/main.mr");
-    if (compiled) {
-        const es_script::Compiler::Output output = compiler.execute();
-        configure(output.applicationSettings);
+    es_script::Compiler::Output output;
+    if (es_script::Compiler::loadFile(path, &output, &error)) {
+        if (output.applicationSettingsSpecified) {
+            configure(output.applicationSettings);
+        }
 
         engine = output.engine;
         vehicle = output.vehicle;
         transmission = output.transmission;
     }
-    else {
-        engine = nullptr;
-        vehicle = nullptr;
-        transmission = nullptr;
+    else if (m_iceEngine != nullptr) {
+        m_infoCluster->setLogMessage("Can't load " + filename + ": " + error);
+        return false;
     }
-
-    compiler.destroy();
 #endif /* ATG_ENGINE_SIM_PIRANHA_ENABLED */
 
     if (vehicle == nullptr) {
@@ -663,8 +720,20 @@ void EngineSimApplication::loadScript() {
         transmission->initialize(tParams);
     }
 
+    m_viewParameters.Layer0 = 0;
+
     loadEngine(engine, vehicle, transmission);
     refreshUserInterface();
+
+    if (engine == nullptr) {
+        m_infoCluster->setLogMessage("Can't load " + filename + ": " + error);
+        return false;
+    }
+
+    m_scriptPath = path;
+    m_infoCluster->setLogMessage("Loaded " + filename);
+
+    return true;
 }
 
 void EngineSimApplication::processEngineInput() {

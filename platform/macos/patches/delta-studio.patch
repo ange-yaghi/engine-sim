@@ -1,0 +1,822 @@
+diff --color -ruN a/engines/basic/src/delta_engine.cpp b/engines/basic/src/delta_engine.cpp
+--- a/engines/basic/src/delta_engine.cpp	2026-12-29 13:31:04
++++ b/engines/basic/src/delta_engine.cpp	2026-12-29 13:31:04
+@@ -99,7 +99,7 @@
+     YDS_ERROR_DECLARE("CreateGameWindow");
+ 
+     // Create the window system
+-    YDS_NESTED_ERROR_CALL(ysWindowSystem::CreateWindowSystem(&m_windowSystem, ysWindowSystemObject::Platform::Windows));
++    YDS_NESTED_ERROR_CALL(ysWindowSystem::CreateWindowSystem(&m_windowSystem, ysWindowSystemObject::Platform::Sdl));
+     m_windowSystem->ConnectInstance(settings.Instance);
+ 
+     // Find the monitor setup
+@@ -117,7 +117,7 @@
+         mainMonitor));
+     m_gameWindow->AttachEventHandler(&m_windowHandler);
+ 
+-    YDS_NESTED_ERROR_CALL(ysInputSystem::CreateInputSystem(&m_inputSystem, ysWindowSystemObject::Platform::Windows));
++    YDS_NESTED_ERROR_CALL(ysInputSystem::CreateInputSystem(&m_inputSystem, ysWindowSystemObject::Platform::Sdl));
+     m_windowSystem->AssignInputSystem(m_inputSystem);
+     m_inputSystem->Initialize();
+ 
+@@ -129,7 +129,7 @@
+     YDS_NESTED_ERROR_CALL(m_device->InitializeDevice());
+ 
+     // Create the audio device
+-    YDS_NESTED_ERROR_CALL(ysAudioSystem::CreateAudioSystem(&m_audioSystem, ysAudioSystem::API::DirectSound8));
++    YDS_NESTED_ERROR_CALL(ysAudioSystem::CreateAudioSystem(&m_audioSystem, ysAudioSystem::API::Sdl));
+     m_audioSystem->EnumerateDevices();
+     m_audioDevice = m_audioSystem->GetPrimaryDevice();
+     m_audioSystem->ConnectDevice(m_audioDevice, m_gameWindow);
+diff --color -ruN a/engines/basic/src/os_utilities.cpp b/engines/basic/src/os_utilities.cpp
+--- a/engines/basic/src/os_utilities.cpp	2026-12-29 13:31:04
++++ b/engines/basic/src/os_utilities.cpp	2026-12-29 13:31:04
+@@ -2,14 +2,15 @@
+ 
+ #include "../include/path.h"
+ 
+-#include <Windows.h>
++#include <mach-o/dyld.h>
++#include <stdlib.h>
+ 
+ dbasic::Path dbasic::GetModulePath() {
+-    // Windows only implementation for now
+-    char path[256];
+-    DWORD result = GetModuleFileName(NULL, path, 256);
++    char path[4096], resolved[4096];
++    uint32_t size = sizeof(path);
++    if (_NSGetExecutablePath(path, &size) != 0) path[0] = '\0';
+ 
+-    Path fullPath = Path(path);
++    Path fullPath = Path(realpath(path, resolved) != nullptr ? resolved : path);
+     Path parentPath;
+ 
+     fullPath.GetParentPath(&parentPath);
+diff --color -ruN a/include/yds_allocator.h b/include/yds_allocator.h
+--- a/include/yds_allocator.h	2026-12-29 13:31:04
++++ b/include/yds_allocator.h	2026-12-29 13:31:04
+@@ -7,12 +7,8 @@
+ public:
+     template <int Alignment>
+     static void *BlockAllocate(int size) {
+-        return ::_aligned_malloc(size, Alignment);
+-    }
+-
+-    template <>
+-    static void *BlockAllocate<1>(int size) {
+-        return ::malloc(size);
++        if constexpr (Alignment == 1) return ::malloc(size);
++        else return ::_aligned_malloc(size, Alignment);
+     }
+ 
+     static void BlockFree(void *block, int alignment) {
+diff --color -ruN a/include/yds_audio_system_object.h b/include/yds_audio_system_object.h
+--- a/include/yds_audio_system_object.h	2026-12-29 13:31:04
++++ b/include/yds_audio_system_object.h	2026-12-29 13:31:04
+@@ -8,6 +8,7 @@
+     enum class API {
+         Undefined,
+         DirectSound8,
++        Sdl,
+     };
+ 
+ public:
+diff --color -ruN a/include/yds_math.h b/include/yds_math.h
+--- a/include/yds_math.h	2026-12-29 13:31:04
++++ b/include/yds_math.h	2026-12-29 13:31:04
+@@ -118,7 +118,7 @@
+     };
+ };
+ 
+-#define YS_MATH_CONST extern const __declspec(selectany)
++#define YS_MATH_CONST inline const
+ 
+ namespace ysMath {
+ 
+diff --color -ruN a/include/yds_opengl_context.h b/include/yds_opengl_context.h
+--- a/include/yds_opengl_context.h	2026-12-29 13:31:04
++++ b/include/yds_opengl_context.h	2026-12-29 13:31:04
+@@ -38,93 +38,90 @@
+     }
+ 
+     // OpenGL Extensions
+-    PFNGLGENBUFFERSPROC glGenBuffers = nullptr;
+-    PFNGLDELETEBUFFERSPROC glDeleteBuffers = nullptr;
+-    PFNGLDELETEVERTEXARRAYSPROC glDeleteVertexArrays = nullptr;
+-    PFNGLBINDBUFFERPROC glBindBuffer = nullptr;
+-    PFNGLBINDBUFFERRANGEPROC glBindBufferRange = nullptr;
+-    PFNGLBUFFERDATAPROC glBufferData = nullptr;
+-    PFNGLGENVERTEXARRAYSPROC glGenVertexArrays = nullptr;
+-    PFNGLBINDVERTEXARRAYPROC glBindVertexArray = nullptr;
+-    PFNGLENABLEVERTEXATTRIBARRAYPROC glEnableVertexAttribArray = nullptr;
+-    PFNGLVERTEXATTRIBPOINTERPROC glVertexAttribPointer = nullptr;
+-    PFNGLVERTEXATTRIBIPOINTERPROC glVertexAttribIPointer = nullptr;
++    decltype(&::glGenBuffers) glGenBuffers = &::glGenBuffers;
++    decltype(&::glDeleteBuffers) glDeleteBuffers = &::glDeleteBuffers;
++    decltype(&::glDeleteVertexArrays) glDeleteVertexArrays = &::glDeleteVertexArrays;
++    decltype(&::glBindBuffer) glBindBuffer = &::glBindBuffer;
++    decltype(&::glBindBufferRange) glBindBufferRange = &::glBindBufferRange;
++    decltype(&::glBufferData) glBufferData = &::glBufferData;
++    decltype(&::glGenVertexArrays) glGenVertexArrays = &::glGenVertexArrays;
++    decltype(&::glBindVertexArray) glBindVertexArray = &::glBindVertexArray;
++    decltype(&::glEnableVertexAttribArray) glEnableVertexAttribArray = &::glEnableVertexAttribArray;
++    decltype(&::glVertexAttribPointer) glVertexAttribPointer = &::glVertexAttribPointer;
++    decltype(&::glVertexAttribIPointer) glVertexAttribIPointer = &::glVertexAttribIPointer;
+ 
+-    PFNGLVERTEXATTRIB3FPROC glVertexAttrib3f = nullptr;
+-    PFNGLVERTEXATTRIB4FPROC glVertexAttrib4f = nullptr;
++    decltype(&::glVertexAttrib3f) glVertexAttrib3f = &::glVertexAttrib3f;
++    decltype(&::glVertexAttrib4f) glVertexAttrib4f = &::glVertexAttrib4f;
+ 
+-    PFNGLDELETEPROGRAMPROC glDeleteProgram = nullptr;
+-    PFNGLDELETESHADERPROC glDeleteShader = nullptr;
++    decltype(&::glDeleteProgram) glDeleteProgram = &::glDeleteProgram;
++    decltype(&::glDeleteShader) glDeleteShader = &::glDeleteShader;
+ 
+-    PFNGLCREATESHADERPROC glCreateShader = nullptr;
+-    PFNGLSHADERSOURCEPROC glShaderSource = nullptr;
+-    PFNGLCOMPILESHADERPROC glCompileShader = nullptr;
+-    PFNGLCREATEPROGRAMPROC glCreateProgram = nullptr;
+-    PFNGLATTACHSHADERPROC glAttachShader = nullptr;
+-    PFNGLDETACHSHADERPROC glDetachShader = nullptr;
+-    PFNGLLINKPROGRAMPROC glLinkProgram = nullptr;
+-    PFNGLUSEPROGRAMPROC glUseProgram = nullptr;
+-    PFNGLBINDATTRIBLOCATIONPROC glBindAttribLocation = nullptr;
+-    PFNGLBINDFRAGDATALOCATIONPROC glBindFragDataLocation = nullptr;
+-    PFNGLGETFRAGDATALOCATIONPROC glGetFragDataLocation = nullptr;
+-    PFNGLGETUNIFORMLOCATIONPROC glGetUniformLocation = nullptr;
+-    PFNGLGETSHADERIVPROC glGetShaderiv = nullptr;
+-    PFNGLGETSHADERINFOLOGPROC glGetShaderInfoLog = nullptr;
+-    PFNGLDRAWBUFFERSPROC glDrawBuffers = nullptr;
++    decltype(&::glCreateShader) glCreateShader = &::glCreateShader;
++    decltype(&::glShaderSource) glShaderSource = &::glShaderSource;
++    decltype(&::glCompileShader) glCompileShader = &::glCompileShader;
++    decltype(&::glCreateProgram) glCreateProgram = &::glCreateProgram;
++    decltype(&::glAttachShader) glAttachShader = &::glAttachShader;
++    decltype(&::glDetachShader) glDetachShader = &::glDetachShader;
++    decltype(&::glLinkProgram) glLinkProgram = &::glLinkProgram;
++    decltype(&::glUseProgram) glUseProgram = &::glUseProgram;
++    decltype(&::glBindAttribLocation) glBindAttribLocation = &::glBindAttribLocation;
++    decltype(&::glBindFragDataLocation) glBindFragDataLocation = &::glBindFragDataLocation;
++    decltype(&::glGetFragDataLocation) glGetFragDataLocation = &::glGetFragDataLocation;
++    decltype(&::glGetUniformLocation) glGetUniformLocation = &::glGetUniformLocation;
++    decltype(&::glGetShaderiv) glGetShaderiv = &::glGetShaderiv;
++    decltype(&::glGetShaderInfoLog) glGetShaderInfoLog = &::glGetShaderInfoLog;
++    decltype(&::glDrawBuffers) glDrawBuffers = &::glDrawBuffers;
+ 
+-    PFNGLUNIFORM4FPROC glUniform4f = nullptr;
+-    PFNGLUNIFORM4FVPROC glUniform4fv = nullptr;
+-    PFNGLUNIFORM3FVPROC glUniform3fv = nullptr;
+-    PFNGLUNIFORM2FVPROC glUniform2fv = nullptr;
+-    PFNGLUNIFORM3FPROC glUniform3f = nullptr;
+-    PFNGLUNIFORM2FPROC glUniform2f = nullptr;
+-    PFNGLUNIFORM1FPROC glUniform1f = nullptr;
+-    PFNGLUNIFORM1IPROC glUniform1i = nullptr;
++    decltype(&::glUniform4f) glUniform4f = &::glUniform4f;
++    decltype(&::glUniform4fv) glUniform4fv = &::glUniform4fv;
++    decltype(&::glUniform3fv) glUniform3fv = &::glUniform3fv;
++    decltype(&::glUniform2fv) glUniform2fv = &::glUniform2fv;
++    decltype(&::glUniform3f) glUniform3f = &::glUniform3f;
++    decltype(&::glUniform2f) glUniform2f = &::glUniform2f;
++    decltype(&::glUniform1f) glUniform1f = &::glUniform1f;
++    decltype(&::glUniform1i) glUniform1i = &::glUniform1i;
+ 
+-    PFNGLUNIFORMMATRIX4FVPROC glUniformMatrix4fv = nullptr;
+-    PFNGLUNIFORMMATRIX3FVPROC glUniformMatrix3fv = nullptr;
++    decltype(&::glUniformMatrix4fv) glUniformMatrix4fv = &::glUniformMatrix4fv;
++    decltype(&::glUniformMatrix3fv) glUniformMatrix3fv = &::glUniformMatrix3fv;
+ 
+-    PFNGLGETPROGRAMIVPROC glGetProgramiv = nullptr;
+-    PFNGLGETACTIVEUNIFORMNAMEPROC glGetActiveUniformName = nullptr;
+-    PFNGLGETACTIVEUNIFORMSIVPROC glGetActiveUniformsiv = nullptr;
+-    PFNGLGETACTIVEUNIFORMPROC glGetActiveUniform = nullptr;
++    decltype(&::glGetProgramiv) glGetProgramiv = &::glGetProgramiv;
++    decltype(&::glGetActiveUniformName) glGetActiveUniformName = &::glGetActiveUniformName;
++    decltype(&::glGetActiveUniformsiv) glGetActiveUniformsiv = &::glGetActiveUniformsiv;
++    decltype(&::glGetActiveUniform) glGetActiveUniform = &::glGetActiveUniform;
+ 
+-    PFNGLDRAWELEMENTSBASEVERTEXPROC glDrawElementsBaseVertex = nullptr;
++    decltype(&::glDrawElementsBaseVertex) glDrawElementsBaseVertex = &::glDrawElementsBaseVertex;
+ 
+     // Textures
+ 
+-    PFNGLTEXIMAGE2DMULTISAMPLEPROC glTexImage2DMultisample = nullptr;
+-    PFNGLACTIVETEXTUREPROC glActiveTexture = nullptr;
+-    PFNGLGENERATEMIPMAPPROC glGenerateMipmap = nullptr;
++    decltype(&::glTexImage2DMultisample) glTexImage2DMultisample = &::glTexImage2DMultisample;
++    decltype(&::glActiveTexture) glActiveTexture = &::glActiveTexture;
++    decltype(&::glGenerateMipmap) glGenerateMipmap = &::glGenerateMipmap;
+ 
+     // Buffers
+ 
+-    PFNGLMAPBUFFERPROC glMapBuffer = nullptr;
+-    PFNGLMAPBUFFERRANGEPROC glMapBufferRange = nullptr;
+-    PFNGLUNMAPBUFFERPROC glUnmapBuffer = nullptr;
++    decltype(&::glMapBuffer) glMapBuffer = &::glMapBuffer;
++    decltype(&::glMapBufferRange) glMapBufferRange = &::glMapBufferRange;
++    decltype(&::glUnmapBuffer) glUnmapBuffer = &::glUnmapBuffer;
+ 
+-    PFNGLGENRENDERBUFFERSPROC glGenRenderbuffers = nullptr;
+-    PFNGLDELETERENDERBUFFERSPROC glDeleteRenderbuffers = nullptr;
+-    PFNGLBINDRENDERBUFFERPROC glBindRenderbuffer = nullptr;
+-    PFNGLRENDERBUFFERSTORAGEPROC glRenderbufferStorage = nullptr;
+-    PFNGLRENDERBUFFERSTORAGEMULTISAMPLEPROC glRenderbufferStorageMultisample = nullptr;
++    decltype(&::glGenRenderbuffers) glGenRenderbuffers = &::glGenRenderbuffers;
++    decltype(&::glDeleteRenderbuffers) glDeleteRenderbuffers = &::glDeleteRenderbuffers;
++    decltype(&::glBindRenderbuffer) glBindRenderbuffer = &::glBindRenderbuffer;
++    decltype(&::glRenderbufferStorage) glRenderbufferStorage = &::glRenderbufferStorage;
++    decltype(&::glRenderbufferStorageMultisample) glRenderbufferStorageMultisample = &::glRenderbufferStorageMultisample;
+ 
+-    PFNGLCOPYBUFFERSUBDATAPROC glCopyBufferSubData = nullptr;
+-    PFNGLBUFFERSUBDATAPROC glBufferSubData = nullptr;
++    decltype(&::glCopyBufferSubData) glCopyBufferSubData = &::glCopyBufferSubData;
++    decltype(&::glBufferSubData) glBufferSubData = &::glBufferSubData;
+ 
+-    PFNGLGENFRAMEBUFFERSPROC glGenFramebuffers = nullptr;
+-    PFNGLDELETEFRAMEBUFFERSPROC glDeleteFramebuffers = nullptr;
+-    PFNGLBINDFRAMEBUFFERPROC glBindFramebuffer = nullptr;
+-    PFNGLFRAMEBUFFERTEXTURE2DPROC glFramebufferTexture2D = nullptr;
+-    PFNGLFRAMEBUFFERRENDERBUFFERPROC glFramebufferRenderbuffer = nullptr;
+-    PFNGLCHECKFRAMEBUFFERSTATUSPROC glCheckFramebufferStatus = nullptr;
++    decltype(&::glGenFramebuffers) glGenFramebuffers = &::glGenFramebuffers;
++    decltype(&::glDeleteFramebuffers) glDeleteFramebuffers = &::glDeleteFramebuffers;
++    decltype(&::glBindFramebuffer) glBindFramebuffer = &::glBindFramebuffer;
++    decltype(&::glFramebufferTexture2D) glFramebufferTexture2D = &::glFramebufferTexture2D;
++    decltype(&::glFramebufferRenderbuffer) glFramebufferRenderbuffer = &::glFramebufferRenderbuffer;
++    decltype(&::glCheckFramebufferStatus) glCheckFramebufferStatus = &::glCheckFramebufferStatus;
+ 
+-    PFNGLBLITFRAMEBUFFERPROC glBlitFramebuffer = nullptr;
+-    PFNGLBLENDEQUATIONPROC glBlendEquation = nullptr;
++    decltype(&::glBlitFramebuffer) glBlitFramebuffer = &::glBlitFramebuffer;
++    decltype(&::glBlendEquation) glBlendEquation = &::glBlendEquation;
+ 
+-    PFNWGLMAKECONTEXTCURRENTARBPROC wglMakeContextCurrent = nullptr;
+-    PFNWGLCREATECONTEXTATTRIBSARBPROC wglCreateContextAttribsARB = nullptr;
+-    PFNWGLCHOOSEPIXELFORMATARBPROC wglChoosePixelFormatARB = nullptr;
+ 
+     bool IsRealContext() { return m_isRealContext; }
+ 
+diff --color -ruN a/include/yds_opengl_device.h b/include/yds_opengl_device.h
+--- a/include/yds_opengl_device.h	2026-12-29 13:31:04
++++ b/include/yds_opengl_device.h	2026-12-29 13:39:55
+@@ -4,6 +4,7 @@
+ #include "yds_window.h"
+ #include "yds_opengl_context.h"
+ #include "yds_device.h"
++#include "yds_opengl_gpu_buffer.h"
+ 
+ // External libraries forward declarations
+ struct SDL_Surface;
+@@ -104,6 +105,23 @@
+     ysOpenGLVirtualContext *m_realContext;
+ 
+     bool m_deviceCreated;
++
++protected:
++    // Apple's OpenGL implementation splits the render pass whenever a buffer
++    // is updated between draw calls. Constant buffers change for each draw call
++    // so their contents are written to new regions of a large buffer instead.
++    static constexpr int UniformStreamSize = 4 * 1024 * 1024;
++    static constexpr int MaxUniformSlots = 16;
++
++    void StreamUniforms(ysOpenGLGPUBuffer *buffer);
++    void BindUniforms(ysOpenGLGPUBuffer *buffer, int slot);
++    void EditUniforms(ysOpenGLGPUBuffer *buffer, const char *data, int size, int offset);
++
++    unsigned int m_uniformStream = 0;
++    int m_uniformStreamOffset = 0;
++    int m_uniformAlignment = 256;
++    unsigned int m_uniformStreamGeneration = 0;
++    ysOpenGLGPUBuffer *m_uniformSlots[MaxUniformSlots] = {};
+ 
+ protected:
+     // Hidden functionality
+diff --color -ruN a/include/yds_opengl_gpu_buffer.h b/include/yds_opengl_gpu_buffer.h
+--- a/include/yds_opengl_gpu_buffer.h	2026-12-29 13:31:04
++++ b/include/yds_opengl_gpu_buffer.h	2026-12-29 13:39:55
+@@ -3,6 +3,8 @@
+ 
+ #include "yds_gpu_buffer.h"
+ 
++#include <vector>
++
+ class ysOpenGLGPUBuffer : public ysGPUBuffer {
+     friend class ysOpenGLDevice;
+ 
+@@ -15,6 +17,12 @@
+ 
+     unsigned int m_bufferHandle;
+     unsigned int m_vertexArrayHandle;
++
++    // Location of the current contents of a constant buffer in the device's
++    // uniform stream
++    std::vector<char> m_uniformData;
++    int m_streamOffset = 0;
++    unsigned int m_streamGeneration = 0;
+ };
+ 
+ #endif /* YDS_OPENGL_GPU_BUFFER_H */
+diff --color -ruN a/include/yds_window_event_handler.h b/include/yds_window_event_handler.h
+--- a/include/yds_window_event_handler.h	2026-12-29 13:31:04
++++ b/include/yds_window_event_handler.h	2026-12-29 13:34:44
+@@ -3,6 +3,8 @@
+ 
+ #include "yds_base.h"
+ 
++class ysWindow;
++
+ // Window Event Handler
+ class ysWindowEventHandler : public ysObject {
+     friend class ysWindow;
+diff --color -ruN a/include/yds_window_system_object.h b/include/yds_window_system_object.h
+--- a/include/yds_window_system_object.h	2026-12-29 13:31:04
++++ b/include/yds_window_system_object.h	2026-12-29 13:31:04
+@@ -7,6 +7,7 @@
+ public:
+     enum class Platform {
+         Windows,
++        Sdl,
+         Unknown,
+     };
+ 
+diff --color -ruN a/include/yds_windows_audio_wave_file.h b/include/yds_windows_audio_wave_file.h
+--- a/include/yds_windows_audio_wave_file.h	2026-12-29 13:31:04
++++ b/include/yds_windows_audio_wave_file.h	2026-12-29 13:31:04
+@@ -3,7 +3,7 @@
+ 
+ #include "yds_audio_file.h"
+ 
+-#include <Windows.h>
++#include <stdio.h>
+ 
+ class ysWindowsAudioWaveFile : public ysAudioFile {
+ public:
+@@ -16,7 +16,7 @@
+ protected:
+     virtual Error GenericRead(SampleOffset offset, SampleOffset size, void *buffer);
+ 
+-    HMMIO m_fileHandle;
++    FILE *m_file;
+     unsigned int m_dataSegmentOffset;
+ };
+ 
+diff --color -ruN a/physics/include/rigid_body_system.h b/physics/include/rigid_body_system.h
+--- a/physics/include/rigid_body_system.h	2026-12-29 13:31:04
++++ b/physics/include/rigid_body_system.h	2026-12-29 13:31:04
+@@ -9,7 +9,6 @@
+ #include "rigid_body_link.h"
+ #include "grid_partition_system.h"
+ 
+-#include <Windows.h>
+ #include <fstream>
+ 
+ namespace dphysics {
+diff --color -ruN a/physics/src/collision_detector.cpp b/physics/src/collision_detector.cpp
+--- a/physics/src/collision_detector.cpp	2026-12-29 13:31:04
++++ b/physics/src/collision_detector.cpp	2026-12-29 13:34:44
+@@ -4,6 +4,9 @@
+ #include <math.h>
+ #include <algorithm>
+ 
++using std::max;
++using std::min;
++
+ #define THRESH_0_POSITIVE 10e-9
+ #define THRESH_0_NEGATIVE (-THRESH_0_POSITIVE)
+ 
+diff --color -ruN a/physics/src/rigid_body_system.cpp b/physics/src/rigid_body_system.cpp
+--- a/physics/src/rigid_body_system.cpp	2026-12-29 13:31:04
++++ b/physics/src/rigid_body_system.cpp	2026-12-29 13:34:44
+@@ -1,7 +1,5 @@
+ #include "../include/rigid_body_system.h"
+ 
+-#include <process.h>
+-#include <Windows.h>
+ #include <ctime>
+ #include <assert.h>
+ 
+diff --color -ruN a/src/yds_audio_device.cpp b/src/yds_audio_device.cpp
+--- a/src/yds_audio_device.cpp	2026-12-29 13:31:04
++++ b/src/yds_audio_device.cpp	2026-12-29 13:31:04
+@@ -39,7 +39,7 @@
+ 
+     source->Destroy();
+ 
+-    m_audioBuffers.Delete(source->GetIndex());
++    m_audioSources.Delete(source->GetIndex());
+     source = nullptr;
+ 
+     return YDS_ERROR_RETURN(ysError::None);
+diff --color -ruN a/src/yds_audio_system.cpp b/src/yds_audio_system.cpp
+--- a/src/yds_audio_system.cpp	2026-12-29 13:31:04
++++ b/src/yds_audio_system.cpp	2026-12-29 13:31:04
+@@ -1,7 +1,7 @@
+ #include "../include/yds_audio_system.h"
+ 
+ #include "../include/yds_audio_device.h"
+-#include "../include/yds_ds8_system.h"
++#include "yds_sdl_audio.h"
+ 
+ ysAudioSystem::ysAudioSystem() : ysAudioSystemObject("AUDIO_SYSTEM", API::Undefined) {
+     /* void */
+@@ -24,8 +24,8 @@
+     if (api == API::Undefined) return YDS_ERROR_RETURN_STATIC(ysError::InvalidParameter);
+ 
+     switch (api) {
+-    case API::DirectSound8:
+-        *newAudioSystem = new ysDS8System;
++    case API::Sdl:
++        *newAudioSystem = new ysSdlAudioSystem;
+         break;
+     default:
+         *newAudioSystem = nullptr;
+diff --color -ruN a/src/yds_device.cpp b/src/yds_device.cpp
+--- a/src/yds_device.cpp	2026-12-29 13:31:04
++++ b/src/yds_device.cpp	2026-12-29 13:31:04
+@@ -1,9 +1,6 @@
+ #include "../include/yds_device.h"
+ 
+-#include "../include/yds_vulkan_device.h"
+ #include "../include/yds_opengl_device.h"
+-#include "../include/yds_d3d11_device.h"
+-#include "../include/yds_d3d10_device.h"
+ 
+ ysDevice::ysDevice() : ysContextObject("API_DEVICE", DeviceAPI::Unknown) {
+     for (int i = 0; i < MaxRenderTargets; ++i) m_activeRenderTarget[i] = nullptr;
+@@ -46,18 +43,11 @@
+     if (API == DeviceAPI::Unknown) return YDS_ERROR_RETURN_STATIC(ysError::InvalidParameter);
+ 
+     switch(API) {
+-    case DeviceAPI::DirectX10:
+-        *newDevice = new ysD3D10Device;
+-        break;
+-    case DeviceAPI::DirectX11:
+-        *newDevice = new ysD3D11Device;
+-        break;
+     case DeviceAPI::OpenGL4_0:
+         *newDevice = new ysOpenGLDevice;
+         break;
+-    case DeviceAPI::Vulkan:
+-        *newDevice = new ysVulkanDevice;
+-        break;
++    default:
++        return YDS_ERROR_RETURN_STATIC(ysError::InvalidParameter);
+     }
+ 
+     return YDS_ERROR_RETURN_STATIC(ysError::None);
+@@ -426,7 +416,7 @@
+     YDS_ERROR_DECLARE("InitializeTextureSlots");
+ 
+     m_activeTextures = new ysTextureSlot [maxSlots];
+-    memset(m_activeTextures, 0, sizeof(ysTextureSlot *) * maxSlots);
++    memset(m_activeTextures, 0, sizeof(ysTextureSlot) * maxSlots);
+ 
+     m_maxTextureSlots = maxSlots;
+ 
+diff --color -ruN a/src/yds_error_system.cpp b/src/yds_error_system.cpp
+--- a/src/yds_error_system.cpp	2026-12-29 13:31:04
++++ b/src/yds_error_system.cpp	2026-12-29 13:31:04
+@@ -1,7 +1,3 @@
+-// TEMP
+-#include <Windows.h>
+-#include <WinBase.h>
+-
+ #include "../include/yds_error_system.h"
+ 
+ #include "../include/yds_error_handler.h"
+diff --color -ruN a/src/yds_input_system.cpp b/src/yds_input_system.cpp
+--- a/src/yds_input_system.cpp	2026-12-29 13:31:04
++++ b/src/yds_input_system.cpp	2026-12-29 13:31:04
+@@ -1,7 +1,7 @@
+ #include "../include/yds_input_system.h"
+ 
+ #include "../include/yds_window_system.h"
+-#include "../include/yds_windows_input_system.h"
++#include "yds_sdl_window_system.h"
+ 
+ ysInputSystem::ysInputSystem() : ysWindowSystemObject("INPUT_SYSTEM", Platform::Unknown) {
+     m_windowSystem = nullptr;
+@@ -26,8 +26,8 @@
+     if (platform == Platform::Unknown) return YDS_ERROR_RETURN_STATIC(ysError::InvalidParameter);
+ 
+     switch (platform) {
+-    case Platform::Windows:
+-        *newInputSystem = new ysWindowsInputSystem();
++    case Platform::Sdl:
++        *newInputSystem = new ysSdlInputSystem();
+         break;
+     }
+ 
+diff --color -ruN a/src/yds_logger.cpp b/src/yds_logger.cpp
+--- a/src/yds_logger.cpp	2026-12-29 13:31:04
++++ b/src/yds_logger.cpp	2026-12-29 13:34:03
+@@ -58,8 +58,7 @@
+     }
+ }
+ 
+-ysLoggerMessageLevel::ysLoggerMessageLevel() {
+-    ysLoggerMessageLevel::ysLoggerMessageLevel("", -1);
++ysLoggerMessageLevel::ysLoggerMessageLevel() : ysLoggerMessageLevel("", -1) {
+     m_valid = false;
+ }
+ 
+diff --color -ruN a/src/yds_opengl_device.cpp b/src/yds_opengl_device.cpp
+--- a/src/yds_opengl_device.cpp	2026-12-29 13:31:04
++++ b/src/yds_opengl_device.cpp	2026-12-29 13:39:55
+@@ -7,7 +7,7 @@
+ #include "../include/yds_opengl_shader_program.h"
+ #include "../include/yds_opengl_texture.h"
+ 
+-#include "../include/yds_opengl_windows_context.h"
++#include "yds_sdl_opengl_context.h"
+ 
+ #include "OpenGL.h"
+ #include <SDL.h>
+@@ -54,9 +54,9 @@
+     if (context == nullptr) return YDS_ERROR_RETURN(ysError::InvalidParameter);
+     *context = nullptr;
+ 
+-    if (window->GetPlatform() == ysWindowSystemObject::Platform::Windows) {
+-        ysOpenGLWindowsContext *newContext = m_renderingContexts.NewGeneric<ysOpenGLWindowsContext>();
+-        YDS_NESTED_ERROR_CALL(newContext->CreateRenderingContext(this, window, 4, 3));
++    if (window->GetPlatform() == ysWindowSystemObject::Platform::Sdl) {
++        ysSdlOpenGLContext *newContext = m_renderingContexts.NewGeneric<ysSdlOpenGLContext>();
++        YDS_NESTED_ERROR_CALL(newContext->CreateRenderingContext(this, window));
+ 
+         // TEMP
+         glFrontFace(GL_CCW);
+@@ -69,7 +69,7 @@
+         return YDS_ERROR_RETURN(ysError::None);
+     }
+     else {
+-        return YDS_ERROR_RETURN_MSG(ysError::IncompatiblePlatforms, "Only Windows platforms are currently supported.");
++        return YDS_ERROR_RETURN_MSG(ysError::IncompatiblePlatforms, "Unsupported platform.");
+     }
+ }
+ 
+@@ -327,6 +327,12 @@
+ 
+     YDS_NESTED_ERROR_CALL(ysDevice::SetRenderTarget(target, slot));
+ 
++    // The default framebuffer has no color attachments to select
++    ysRenderTarget *actualTarget = GetActualRenderTarget(0);
++    if (actualTarget != nullptr && actualTarget->GetType() == ysRenderTarget::Type::OnScreen) {
++        return YDS_ERROR_RETURN(ysError::None);
++    }
++
+     GLenum buffers[MaxRenderTargets];
+     int bufferCount = 0;
+     for (int i = 0; i < MaxRenderTargets; ++i) {
+@@ -508,6 +514,9 @@
+     m_realContext->glBindBuffer(GL_UNIFORM_BUFFER, newOpenGLBuffer->m_bufferHandle);
+     m_realContext->glBufferData(GL_UNIFORM_BUFFER, size, (void *)data, GL_DYNAMIC_DRAW);
+ 
++    newOpenGLBuffer->m_uniformData.assign(size, 0);
++    if (data != nullptr) memcpy(newOpenGLBuffer->m_uniformData.data(), data, size);
++
+     if (mirrorToRam) {
+         newOpenGLBuffer->m_RAMMirror = new char[size];
+         if (data != nullptr) memcpy(newOpenGLBuffer->m_RAMMirror, data, size);
+@@ -527,6 +536,10 @@
+     ysOpenGLGPUBuffer *openglBuffer = static_cast<ysOpenGLGPUBuffer *>(buffer);
+     m_realContext->glDeleteBuffers(1, &openglBuffer->m_bufferHandle);
+ 
++    for (ysOpenGLGPUBuffer *&slot : m_uniformSlots) {
++        if (slot == openglBuffer) slot = nullptr;
++    }
++
+     if (openglBuffer->m_bufferType == ysGPUBuffer::GPU_DATA_BUFFER) {
+         m_realContext->glDeleteVertexArrays(1, &openglBuffer->m_vertexArrayHandle);
+     }
+@@ -596,7 +609,7 @@
+     }
+     else {
+         ysOpenGLGPUBuffer *openglBuffer = static_cast<ysOpenGLGPUBuffer *>(buffer);
+-        m_realContext->glBindBufferRange(GL_UNIFORM_BUFFER, slot, openglBuffer->m_bufferHandle, 0, buffer->GetSize());
++        BindUniforms(openglBuffer, slot);
+     }
+ 
+     YDS_NESTED_ERROR_CALL(ysDevice::UseConstantBuffer(buffer, slot));
+@@ -604,6 +617,64 @@
+     return YDS_ERROR_RETURN(ysError::None);
+ }
+ 
++void ysOpenGLDevice::StreamUniforms(ysOpenGLGPUBuffer *buffer) {
++    const int size = buffer->GetSize();
++
++    if (m_uniformStream == 0) {
++        ::glGetIntegerv(GL_UNIFORM_BUFFER_OFFSET_ALIGNMENT, &m_uniformAlignment);
++        ::glGenBuffers(1, &m_uniformStream);
++        m_uniformStreamOffset = UniformStreamSize;
++    }
++
++    ::glBindBuffer(GL_UNIFORM_BUFFER, m_uniformStream);
++    if (m_uniformStreamOffset + size > UniformStreamSize) {
++        // Detach the storage that is still in use by the GPU
++        ::glBufferData(GL_UNIFORM_BUFFER, UniformStreamSize, nullptr, GL_STREAM_DRAW);
++        m_uniformStreamOffset = 0;
++        ++m_uniformStreamGeneration;
++    }
++
++    void *target = ::glMapBufferRange(
++        GL_UNIFORM_BUFFER, m_uniformStreamOffset, size,
++        GL_MAP_WRITE_BIT | GL_MAP_UNSYNCHRONIZED_BIT | GL_MAP_INVALIDATE_RANGE_BIT);
++    if (target != nullptr) {
++        memcpy(target, buffer->m_uniformData.data(), size);
++        ::glUnmapBuffer(GL_UNIFORM_BUFFER);
++    }
++
++    buffer->m_streamOffset = m_uniformStreamOffset;
++    buffer->m_streamGeneration = m_uniformStreamGeneration;
++
++    m_uniformStreamOffset +=
++        ((size + m_uniformAlignment - 1) / m_uniformAlignment) * m_uniformAlignment;
++}
++
++void ysOpenGLDevice::BindUniforms(ysOpenGLGPUBuffer *buffer, int slot) {
++    if (m_uniformStream == 0 || buffer->m_streamGeneration != m_uniformStreamGeneration) {
++        StreamUniforms(buffer);
++    }
++
++    ::glBindBufferRange(
++        GL_UNIFORM_BUFFER, slot, m_uniformStream, buffer->m_streamOffset, buffer->GetSize());
++    if (slot < MaxUniformSlots) m_uniformSlots[slot] = buffer;
++}
++
++void ysOpenGLDevice::EditUniforms(
++    ysOpenGLGPUBuffer *buffer, const char *data, int size, int offset)
++{
++    memcpy(buffer->m_uniformData.data() + offset, data, size);
++
++    const unsigned int generation = m_uniformStreamGeneration;
++    StreamUniforms(buffer);
++
++    // Everything has moved if the stream was restarted
++    for (int i = 0; i < MaxUniformSlots; ++i) {
++        ysOpenGLGPUBuffer *bound = m_uniformSlots[i];
++        if (bound == nullptr) continue;
++        if (bound == buffer || generation != m_uniformStreamGeneration) BindUniforms(bound, i);
++    }
++}
++
+ ysError ysOpenGLDevice::EditBufferDataRange(ysGPUBuffer *buffer, char *data, int size, int offset) {
+     YDS_ERROR_DECLARE("EditBufferData");
+ 
+@@ -616,7 +687,8 @@
+     int target = openglBuffer->GetTarget();
+ 
+     m_realContext->glBindBuffer(target, openglBuffer->m_bufferHandle);
+-    m_realContext->glBufferSubData(target, offset, size, data);
++    if (target == GL_UNIFORM_BUFFER) EditUniforms(openglBuffer, data, size, offset);
++    else m_realContext->glBufferSubData(target, offset, size, data);
+ 
+     // Restore Previous State
+     if (previous != buffer) {
+@@ -641,7 +713,8 @@
+     int target = openglBuffer->GetTarget();
+     
+     m_realContext->glBindBuffer(target, openglBuffer->m_bufferHandle);
+-    m_realContext->glBufferSubData(target, 0, openglBuffer->GetSize(), data);
++    if (target == GL_UNIFORM_BUFFER) EditUniforms(openglBuffer, data, openglBuffer->GetSize(), 0);
++    else m_realContext->glBufferSubData(target, 0, openglBuffer->GetSize(), data);
+ 
+     // Restore Previous State
+     if (previous != buffer) {
+@@ -818,6 +891,27 @@
+         return YDS_ERROR_RETURN(ysError::ProgramLinkError);
+     }
+ 
++    // Explicit bindings in shaders require GLSL 4.20 but macOS stops at 4.10
++    static const struct { const char *name; int slot; } blocks[] = {
++        { "ScreenVariables", 0 }, { "ObjectVariables", 1 },
++        { "SkinningVariables", 2 }, { "Lighting", 3 } };
++    static const struct { const char *name; int slot; } samplers[] = {
++        { "diffuseTex", 0 }, { "layer0", 0 }, { "layer1", 1 } };
++
++    for (const auto &block : blocks) {
++        const GLuint index = ::glGetUniformBlockIndex(openglProgram->m_handle, block.name);
++        if (index != GL_INVALID_INDEX) {
++            ::glUniformBlockBinding(openglProgram->m_handle, index, block.slot);
++        }
++    }
++
++    for (const auto &sampler : samplers) {
++        const GLint location = m_realContext->glGetUniformLocation(openglProgram->m_handle, sampler.name);
++        if (location != -1) {
++            ::glProgramUniform1i(openglProgram->m_handle, location, sampler.slot);
++        }
++    }
++
+     return YDS_ERROR_RETURN(ysError::None);
+ }
+ 
+@@ -834,7 +928,7 @@
+         m_realContext->glUseProgram(openglProgram->m_handle);
+     }
+     else {
+-        m_realContext->glUseProgram(NULL);
++        m_realContext->glUseProgram(0);
+     }
+ 
+     return YDS_ERROR_RETURN(ysError::None);
+@@ -893,7 +987,7 @@
+ 
+     for (int i = 0; i < nChannels; i++) {
+         ysOpenGLLayoutChannel *channel = openglLayout->m_channels.Get(i);
+-        m_realContext->glVertexAttribPointer(i, channel->m_length, channel->m_type, GL_FALSE, openglLayout->m_size, (void *)channel->m_offset);
++        m_realContext->glVertexAttribPointer(i, channel->m_length, channel->m_type, GL_FALSE, openglLayout->m_size, (void *)(intptr_t)channel->m_offset);
+         m_realContext->glEnableVertexAttribArray(i);
+     }
+ 
+@@ -1080,7 +1174,7 @@
+     }
+     else {
+         m_realContext->glActiveTexture(slot + GL_TEXTURE0);
+-        glBindTexture(GL_TEXTURE_2D, NULL);
++        glBindTexture(GL_TEXTURE_2D, 0);
+ 
+     }
+ 
+@@ -1135,10 +1229,10 @@
+         ysOpenGLLayoutChannel *channel = openglLayout->m_channels.Get(i);
+ 
+         if (channel->m_type == GL_FLOAT) {
+-            m_realContext->glVertexAttribPointer(i, channel->m_length, channel->m_type, GL_FALSE, openglLayout->m_size, (void *)channel->m_offset);
++            m_realContext->glVertexAttribPointer(i, channel->m_length, channel->m_type, GL_FALSE, openglLayout->m_size, (void *)(intptr_t)channel->m_offset);
+         }
+         else {
+-            m_realContext->glVertexAttribIPointer(i, channel->m_length, channel->m_type, openglLayout->m_size, (void *)channel->m_offset);
++            m_realContext->glVertexAttribIPointer(i, channel->m_length, channel->m_type, openglLayout->m_size, (void *)(intptr_t)channel->m_offset);
+         }
+ 
+         m_realContext->glEnableVertexAttribArray(i);
+@@ -1178,7 +1272,7 @@
+         return GL_UNSIGNED_INT;
+     default:
+         // No real option here
+-        return GL_4_BYTES;
++        return GL_FLOAT;
+     }
+ }
+ 
+@@ -1189,7 +1283,7 @@
+ // TEMP
+ void ysOpenGLDevice::Draw(int numFaces, int indexOffset, int vertexOffset) {
+     if (m_activeVertexBuffer != nullptr) {
+-        m_realContext->glDrawElementsBaseVertex(GL_TRIANGLES, numFaces * 3, GL_UNSIGNED_SHORT, (void *)(indexOffset * 2), vertexOffset);
++        m_realContext->glDrawElementsBaseVertex(GL_TRIANGLES, numFaces * 3, GL_UNSIGNED_SHORT, (void *)((intptr_t)indexOffset * 2), vertexOffset);
+     }
+ }
+ 
+@@ -1203,8 +1297,8 @@
+     glGenTextures(1, &newTexture);
+     glBindTexture(GL_TEXTURE_2D, newTexture);
+ 
+-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP);
+-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+ 
+@@ -1224,7 +1318,7 @@
+         glType = GL_UNSIGNED_BYTE;
+         break;
+     case ysRenderTarget::Format::R32G32B32_FLOAT:
+-        glFormat = GL_RGBA32F_ARB;
++        glFormat = GL_RGBA32F;
+         glType = GL_FLOAT;
+         break;
+     case ysRenderTarget::Format::R32_DEPTH_COMPONENT:
+@@ -1233,7 +1327,7 @@
+         break;
+     case ysRenderTarget::Format::R32_FLOAT:
+         glFormat = GL_R32F;
+-        glType = GL_FLAT;
++        glType = GL_FLOAT;
+         break;
+     default:
+         return YDS_ERROR_RETURN(ysError::InvalidParameter);
+diff --color -ruN a/src/yds_window_system.cpp b/src/yds_window_system.cpp
+--- a/src/yds_window_system.cpp	2026-12-29 13:31:04
++++ b/src/yds_window_system.cpp	2026-12-29 13:31:04
+@@ -1,7 +1,7 @@
+ #include "../include/yds_window_system.h"
+ 
+ #include "../include/yds_input_system.h"
+-#include "../include/yds_windows_window_system.h"
++#include "yds_sdl_window_system.h"
+ 
+ ysWindowSystem *ysWindowSystem::g_instance = nullptr;
+ 
+@@ -45,8 +45,8 @@
+     if (g_instance != nullptr) return YDS_ERROR_RETURN_STATIC(ysError::MultipleErrorSystems);
+ 
+     switch (platform) {
+-    case Platform::Windows:
+-        *newSystem = new ysWindowsWindowSystem();
++    case Platform::Sdl:
++        *newSystem = new ysSdlWindowSystem();
+         break;
+     default:
+         break;
